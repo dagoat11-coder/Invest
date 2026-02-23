@@ -1,0 +1,140 @@
+import streamlit as st
+import yfinance as yf
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+
+MARKET = "SPY"
+GROWTH_STOCKS = ["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL"]
+DEFENSIVE_STOCKS = ["JNJ", "PG", "KO", "WMT", "PEP"]
+PERIOD = "3mo"
+
+
+# -----------------------------
+# DATA FUNCTIONS
+# -----------------------------
+def get_data(ticker):
+    return yf.download(ticker, period=PERIOD, progress=False)
+
+
+def weekly_return(data):
+    return (data["Close"].iloc[-1] / data["Close"].iloc[-6] - 1) * 100
+
+
+def calculate_volatility(data):
+    daily_returns = data["Close"].pct_change()
+    return daily_returns.rolling(20).std().iloc[-1]
+
+
+def calculate_atr(data, window=14):
+    high_low = data["High"] - data["Low"]
+    high_close = np.abs(data["High"] - data["Close"].shift())
+    low_close = np.abs(data["Low"] - data["Close"].shift())
+
+    ranges = pd.concat([high_low, high_close, low_close], axis=1)
+    true_range = ranges.max(axis=1)
+
+    atr = true_range.rolling(window).mean().iloc[-1]
+    return atr
+
+
+def analyze_market():
+    spy = get_data(MARKET)
+    week_perf = weekly_return(spy)
+    volatility = calculate_volatility(spy)
+
+    if week_perf > 1:
+        trend = "UPTREND"
+    elif week_perf < -1:
+        trend = "DOWNTREND"
+    else:
+        trend = "SIDEWAYS"
+
+    return trend, week_perf, volatility
+
+
+def analyze_stocks(stock_list, market_volatility):
+    results = []
+
+    for ticker in stock_list:
+        data = get_data(ticker)
+
+        if len(data) < 20:
+            continue
+
+        current_price = data["Close"].iloc[-1]
+        week_perf = weekly_return(data)
+        volatility = calculate_volatility(data)
+        atr = calculate_atr(data)
+
+        relative_vol = volatility / market_volatility
+        risk_score = min(max(int(relative_vol * 5), 1), 10)
+
+        stop_loss = current_price - (2 * atr)
+        risk_per_share = current_price - stop_loss
+
+        results.append({
+            "Ticker": ticker,
+            "Weekly Return (%)": round(week_perf, 2),
+            "Risk Score (1-10)": risk_score,
+            "Current Price": round(current_price, 2),
+            "Stop Loss": round(stop_loss, 2),
+            "Risk Per Share": round(risk_per_share, 2)
+        })
+
+    df = pd.DataFrame(results)
+    df = df.sort_values(by="Weekly Return (%)", ascending=False)
+
+    return df
+
+
+# -----------------------------
+# STREAMLIT UI
+# -----------------------------
+st.title("📊 Beginner Stock Dashboard")
+
+account_size = st.number_input("Account Size ($)", value=5000)
+risk_percent = st.slider("Risk Per Trade (%)", 1, 5, 2)
+
+if st.button("Run Weekly Analysis"):
+
+    trend, market_perf, market_vol = analyze_market()
+
+    st.subheader("Market Overview")
+    st.write(f"SPY Weekly Change: {market_perf:.2f}%")
+    st.write(f"Market Condition: {trend}")
+
+    if trend == "UPTREND":
+        stock_list = GROWTH_STOCKS
+    elif trend == "DOWNTREND":
+        stock_list = DEFENSIVE_STOCKS
+    else:
+        stock_list = GROWTH_STOCKS + DEFENSIVE_STOCKS
+
+    df = analyze_stocks(stock_list, market_vol)
+
+    # Position sizing
+    risk_amount = account_size * (risk_percent / 100)
+
+    df["Shares To Buy"] = (risk_amount / df["Risk Per Share"]).astype(int)
+    df["Position Size ($)"] = df["Shares To Buy"] * df["Current Price"]
+
+    st.subheader("Stock Picks + Position Sizing")
+    st.dataframe(df)
+
+    selected_stock = st.selectbox("Select stock for chart", df["Ticker"])
+
+    if selected_stock:
+        data = get_data(selected_stock)
+        atr = calculate_atr(data)
+        stop_loss = data["Close"].iloc[-1] - (2 * atr)
+
+        fig, ax = plt.subplots()
+        ax.plot(data["Close"], label="Close Price")
+        ax.axhline(stop_loss, linestyle="--", label="Stop Loss")
+        ax.set_title(f"{selected_stock} Price Chart")
+        ax.legend()
+
+        st.pyplot(fig)
+
+st.write("⚠ Educational purposes only. Not financial advice.")
